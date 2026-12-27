@@ -1,0 +1,1 @@
+{"name":"reviews","private":true,"type":"module","dependencies":{"mongodb":"^6.12.0"}}

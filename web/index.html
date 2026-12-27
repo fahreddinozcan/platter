@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Platter</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='85' font-size='85'>🍜</text></svg>">
+<style>
+  :root { --ink: #1d1b18; --soft: #756f66; --line: #e6e0d6; --back: #faf7f2; --hot: #d9480f; --good: #2b8a3e }
+  * { box-sizing: border-box; margin: 0 }
+  body { font: 15px/1.4 system-ui, sans-serif; color: var(--ink); background: var(--back); padding: 20px 24px; min-width: 1000px }
+  header { display: flex; align-items: center; gap: 28px; margin-bottom: 18px }
+  h1 { font-size: 26px; letter-spacing: -.5px }
+  h2 { font-size: 13px; color: var(--soft); font-weight: 600; margin-bottom: 8px }
+  .number b { display: block; font-size: 22px; font-variant-numeric: tabular-nums }
+  .number { color: var(--soft); font-size: 12px; min-width: 84px }
+  button { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 8px 14px; cursor: pointer }
+  button:hover { border-color: var(--hot) }
+  button.main { background: var(--hot); border-color: var(--hot); color: #fff; font-weight: 600; margin-left: auto }
+  main { display: grid; grid-template-columns: 1fr 400px; gap: 20px; margin-bottom: 20px }
+  #menu { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px }
+  #menu button { text-align: left; padding: 12px; display: grid; grid-template-columns: 38px 1fr; align-items: center }
+  #menu .icon { font-size: 26px; grid-row: span 2 }
+  #menu small { color: var(--soft) }
+  #map { width: 100%; height: 250px; border: 1px solid var(--line); border-radius: 10px; background: #fff }
+  #board { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px }
+  .column { background: #f1ece3; border-radius: 10px; padding: 10px; min-height: 330px }
+  .card { background: #fff; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; border: 1px solid var(--line); font-size: 13px }
+  .card .top { display: flex; justify-content: space-between; font-weight: 600 }
+  .card .low { display: flex; justify-content: space-between; color: var(--soft) }
+  .card a { color: var(--hot) }
+  .stars span { cursor: pointer; color: #cfc8bb; font-size: 16px } .stars .on { color: #f08c00 }
+  #problem { color: #c92a2a; min-height: 20px }
+</style>
+<header>
+  <h1>🍜 Platter</h1>
+  <div class="number"><b id="placed">0</b>orders</div>
+  <div class="number"><b id="delivered">0</b>delivered</div>
+  <div class="number"><b id="revenue">€0</b>revenue</div>
+  <div class="number"><b id="seconds">–</b>seconds to the door</div>
+  <div id="problem"></div>
+  <button class="main" id="guests">Send 10 guests</button>
+</header>
+<main>
+  <section><h2>Menu: click to order</h2><div id="menu"></div></section>
+  <section><h2>Couriers</h2><svg id="map" viewBox="0 0 160 100"></svg></section>
+</main>
+<div id="board"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const make = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
+const euro = (cents) => "€" + (cents / 100).toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const columns = { "placed": "Placed", "cooking": "Cooking", "ready": "Ready", "on the way": "On the way", "delivered": "Delivered" };
+const lists = {};
+for (const [state, title] of Object.entries(columns)) {
+  const list = lists[state] = make("div");
+  $("board").append(make("div", { className: "column" }, make("h2", { textContent: title }), list));
+}
+async function ask(path, options) {
+  const r = await fetch(path, options);
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(v.error || path + ": " + r.status);
+  return v;
+}
+const send = (path, body) => ask(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+let since = 0;
+const problem = (text) => { $("problem").textContent = text; since = text ? Date.now() : 0; };
+const act = (work) => work().then(() => problem(""), (e) => problem(e.message));
+
+let stars = {};
+function card(o) {
+  const low = make("div", { className: "low" }, make("span", { textContent: o.customer + (o.courier ? " · " + o.courier : "") }));
+  const c = make("div", { className: "card" }, make("div", { className: "top" }, make("span", { textContent: o.icon + " " + o.dish }), make("span", { textContent: euro(o.price_cents) })), low);
+  if (o.state === "delivered") {
+    low.append(make("a", { href: "/api/receipts/" + o.id + ".svg", target: "_blank", textContent: "receipt" }));
+    const row = make("div", { className: "stars" });
+    for (let n = 1; n <= 5; n++) row.append(make("span", { textContent: "★", className: n <= (stars[o.id] || 0) ? "on" : "",
+      onclick: () => act(async () => { await send("/api/reviews", { order: o.id, dish: o.dish, customer: o.customer, stars: n }); stars[o.id] = n; drawn = ""; }) }));
+    c.append(row);
+  } else low.append(make("span", { textContent: Math.max(0, Math.round((Date.now() - o.placed_at) / 1000)) + " s" }));
+  return c;
+}
+let drawn = "";
+async function orders() {
+  const all = await ask("/api/orders");
+  const key = JSON.stringify([all.map((o) => [o.id, o.state]), stars, all.some((o) => o.state !== "delivered") && Math.floor(Date.now() / 1000)]);
+  if (key === drawn) return;
+  drawn = key;
+  for (const state in lists) lists[state].replaceChildren(...all.filter((o) => o.state === state).slice(0, 7).map(card));
+}
+async function numbers() {
+  const s = await ask("/api/stats");
+  $("placed").textContent = s.placed; $("delivered").textContent = s.delivered; $("revenue").textContent = euro(s.revenue_cents);
+  $("seconds").textContent = s.delivered ? s.seconds.toFixed(1) : "–";
+}
+async function couriers() {
+  const all = await ask("/api/tracking");
+  const ns = "http://www.w3.org/2000/svg", part = (tag, attrs, text = "") => { const e = document.createElementNS(ns, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.textContent = text; return e; };
+  const parts = [];
+  for (let x = 20; x < 160; x += 20) parts.push(part("line", { x1: x, y1: 0, x2: x, y2: 100, stroke: "#f1ece3" }));
+  for (let y = 20; y < 100; y += 20) parts.push(part("line", { x1: 0, y1: y, x2: 160, y2: y, stroke: "#f1ece3" }));
+  parts.push(part("circle", { cx: 80, cy: 50, r: 6, fill: "#d9480f" }), part("text", { x: 80, y: 53, "text-anchor": "middle", "font-size": 7 }, "🍳"));
+  all.forEach((c, i) => {
+    const home = !c.order && Math.abs(c.x - 50) < 1, x = home ? 48 + i * 16 : c.x * 1.6, y = home ? 66 : c.y;
+    parts.push(part("circle", { cx: x, cy: y, r: 4, fill: c.order ? "#2b8a3e" : "#b8b0a2" }),
+      part("text", { x, y: y - 5.5, "text-anchor": "middle", "font-size": 5, fill: "#1d1b18" }, c.name + " " + c.icon));
+  });
+  $("map").replaceChildren(...parts);
+}
+async function again(work, every) {
+  for (;;) {
+    try { await work(); if (since && Date.now() - since > 4000) problem(""); } catch (e) { problem(e.message); }
+    await new Promise((r) => setTimeout(r, every));
+  }
+}
+act(async () => {
+  for (const r of await ask("/api/reviews")) stars[r._id] = r.stars;
+  for (const d of await ask("/api/menu")) $("menu").append(make("button", { onclick: () => act(() => send("/api/orders", { customer: "You", dish_id: d.id })) },
+    make("span", { className: "icon", textContent: d.icon }), make("b", { textContent: d.name }), make("small", { textContent: euro(d.price_cents) })));
+});
+$("guests").onclick = () => act(() => send("/api/guests?n=10", {}));
+again(orders, 600); again(numbers, 1000); again(couriers, 300);
+</script>
+</html>

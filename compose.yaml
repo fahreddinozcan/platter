@@ -1,0 +1,175 @@
+# Platter: a small food delivery company as 16 services.
+# docker compose up --build, then open http://localhost:8080
+name: platter
+
+x-app: &app
+  restart: unless-stopped
+  environment: &env
+    MYSQL: platter:platter@mysql:3306/platter
+    RABBITMQ: amqp://platter:platter@rabbitmq:5672/
+    REDIS: redis:6379
+    MONGODB: mongodb://mongodb:27017/platter
+    FILES: http://files:8888
+
+x-python-health: &python-health
+  test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+  interval: 3s
+  timeout: 3s
+  retries: 20
+x-node-health: &node-health
+  test: [CMD, node, -e, "fetch('http://127.0.0.1:8000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  interval: 3s
+  timeout: 3s
+  retries: 20
+x-wget-health: &wget-health
+  test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8000/health"]
+  interval: 3s
+  timeout: 3s
+  retries: 20
+
+services:
+  # What a visitor sees
+  gateway:
+    build: gateway
+    restart: unless-stopped
+    ports: ["8080:8000"]
+    healthcheck: *wget-health
+    depends_on:
+      web: {condition: service_healthy}
+      menu: {condition: service_healthy}
+      orders: {condition: service_healthy}
+      tracking: {condition: service_healthy}
+      reviews: {condition: service_healthy}
+      receipts: {condition: service_healthy}
+      stats: {condition: service_healthy}
+      guests: {condition: service_healthy}
+  web:
+    build: web
+    restart: unless-stopped
+    healthcheck: *wget-health
+
+  # Go
+  orders:
+    <<: *app
+    build: orders
+    healthcheck: *wget-health
+    depends_on: &queue-and-mysql
+      mysql: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+  stats:
+    <<: *app
+    build: stats
+    healthcheck: *wget-health
+    depends_on: &queue-and-redis
+      redis: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # Python
+  menu:
+    <<: *app
+    build: menu
+    healthcheck: *python-health
+    depends_on:
+      mysql: {condition: service_healthy}
+  kitchen:
+    <<: *app
+    build: kitchen
+    healthcheck: *python-health
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+  receipts:
+    <<: *app
+    build: receipts
+    healthcheck: *python-health
+    depends_on:
+      files: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+  guests:
+    <<: *app
+    build: guests
+    healthcheck: *python-health
+    depends_on:
+      menu: {condition: service_healthy}
+      orders: {condition: service_healthy}
+
+  # Node
+  couriers:
+    <<: *app
+    build: couriers
+    healthcheck: *node-health
+    depends_on: *queue-and-redis
+  tracking:
+    <<: *app
+    build: tracking
+    healthcheck: *node-health
+    depends_on:
+      redis: {condition: service_healthy}
+  reviews:
+    <<: *app
+    build: reviews
+    healthcheck: *node-health
+    depends_on:
+      mongodb: {condition: service_healthy}
+
+  # Where the data lies
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: platter
+      MYSQL_USER: platter
+      MYSQL_PASSWORD: platter
+      MYSQL_ROOT_PASSWORD: platter
+    volumes:
+      - mysql:/var/lib/mysql
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # Over TCP: during its first start MySQL answers only on its socket.
+      test: [CMD, mysqladmin, ping, -h, 127.0.0.1, -uplatter, -pplatter, --silent]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  mongodb:
+    image: mongo:8.0
+    restart: unless-stopped
+    volumes: ["mongodb:/data/db"]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes"]
+    volumes: ["redis:/data"]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  rabbitmq:
+    image: rabbitmq:4.1-alpine
+    restart: unless-stopped
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: platter
+      RABBITMQ_DEFAULT_PASS: platter
+    volumes: ["rabbitmq:/var/lib/rabbitmq"]
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+  files:
+    image: chrislusf/seaweedfs:3.99
+    restart: unless-stopped
+    command: [server, -filer, -ip=files, -ip.bind=0.0.0.0]
+    volumes: ["files:/data"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8888/"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+volumes: {mysql: {}, mongodb: {}, redis: {}, rabbitmq: {}, files: {}}
